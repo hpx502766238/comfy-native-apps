@@ -355,7 +355,7 @@ export function loadNativeApp(file) {
       return s ? (s.label ?? s.localized_name ?? s.name) : socketName;
     };
     const linearInputs = [];
-    for (const [rawRef, rawLabel] of ld.inputs) {
+    for (const [rawRef, rawLabel, rawMeta] of ld.inputs) {
       const parts = String(rawRef).split(':');
       const nodeId = Number(parts[1]);
       let socket = parts.slice(2).join(':');
@@ -380,7 +380,8 @@ export function loadNativeApp(file) {
         const p = buildShellInput(sp);
         p.label = label;
         const old = sp.label ?? sp.name;
-        p.aliases = [...new Set([oldLabel, sp.name, old, socket])].filter((a) => a && a !== label);
+        p.aliases = [...new Set([oldLabel, sp.name, old, socket])].filter((x) => x && x !== label);
+        if (rawMeta?.description) p.description = rawMeta.description;
         linearInputs.push(p);
         continue;
       }
@@ -401,6 +402,7 @@ export function loadNativeApp(file) {
         // Routes run_app values to the TOP-LEVEL node's widget (`@top:<nodeId>:<socket>`).
         linear: { nodeId, socket },
       };
+      if (rawMeta?.description) port.description = rawMeta.description;
       if (media) {
         port.media = true;
         port.feed = { nodeId, slot: 0 };
@@ -1217,7 +1219,9 @@ export async function appParams(ref) {
     ...(a.description ? { description: a.description } : {}),
     inputs: a.inputs.map((inp) => {
       const p = { name: inp.label, type: inp.type };
-      const desc = tooltipOf(inp);
+      // The app author's own description (linearData entry meta, or the port's
+      // description field) wins; otherwise fall back to the node's socket tooltip.
+      const desc = inp.description || tooltipOf(inp);
       if (desc) p.description = desc;
       if (inp.default !== null && inp.default !== undefined) p.default = inp.default;
       if (inp.type === 'COMBO') {
