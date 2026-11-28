@@ -1130,9 +1130,13 @@ export async function appParams(ref) {
   const a = loadNativeApp(app.file);
   // The node types behind this app's COMBO ports, deduped. linearData ports target
   // TOP-LEVEL nodes, so combine the subgraph-internal targets with the linear node.
-  const comboPorts = a.inputs.filter((p) => p.type === 'COMBO');
+  // Every port's backing node type, deduped — object_info supplies both the COMBO
+  // option list and the per-socket tooltip (the same text the frontend shows on
+  // hover), so gather specs for ALL inputs, not just COMBOS. linearData ports
+  // target TOP-LEVEL nodes, so combine the subgraph-internal targets with the
+  // linear node.
   const nodeTypes = new Set();
-  for (const p of comboPorts) {
+  for (const p of a.inputs) {
     for (const t of p.targets ?? []) {
       const type = a.nodesById.get(t.nodeId)?.type;
       if (type) nodeTypes.add(type);
@@ -1188,6 +1192,24 @@ export async function appParams(ref) {
     }
     return null;
   };
+  // The object_info meta dict (second element of ["COMBO", {tooltip: …}] or
+  // [["opts"], {tooltip: …}]) carries the tooltip — the exact text the frontend
+  // renders on widget hover. Surface it as the parameter's description.
+  const tooltipOf = (port) => {
+    const lookup = (nodeId, socket, nodesMap) => {
+      const type = nodesMap.get(nodeId)?.type;
+      const spec = type ? specs[type] : undefined;
+      const raw = socketSpec(spec, socket);
+      if (Array.isArray(raw) && raw[1] && typeof raw[1] === 'object' && !Array.isArray(raw[1]) && typeof raw[1].tooltip === 'string') return raw[1].tooltip;
+      return undefined;
+    };
+    for (const t of port.targets ?? []) {
+      const v = lookup(t.nodeId, t.socket, a.nodesById);
+      if (v) return v;
+    }
+    if (port.linear) return lookup(port.linear.nodeId, port.linear.socket, a.topById);
+    return undefined;
+  };
   return {
     number: app.number,
     name: a.name,
@@ -1195,6 +1217,8 @@ export async function appParams(ref) {
     ...(a.description ? { description: a.description } : {}),
     inputs: a.inputs.map((inp) => {
       const p = { name: inp.label, type: inp.type };
+      const desc = tooltipOf(inp);
+      if (desc) p.description = desc;
       if (inp.default !== null && inp.default !== undefined) p.default = inp.default;
       if (inp.type === 'COMBO') {
         const opts = optionsOf(inp);
