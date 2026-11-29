@@ -33,6 +33,7 @@
   "files": [
     "comfy_native_apps.mjs",
     "native_lib.mjs",
+    "preview_png.mjs",
     "drive_safe.mjs",
     "assert_media.mjs",
     "MCP-CONFIG.zh-CN.md"

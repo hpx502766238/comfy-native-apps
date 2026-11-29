@@ -30,6 +30,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { shrinkPng } from './preview_png.mjs';
 
 // --------------------------------------------------------------------------- #
 // Config.
@@ -44,6 +45,16 @@ export const BASE = trimSlashes(
     : `http://${process.env.COMFYUI_HOST ?? '127.0.0.1'}:${process.env.COMFYUI_PORT ?? '8188'}`,
 );
 export const RUN_TIMEOUT_S = Number(process.env.RUN_TIMEOUT_S ?? 300);
+
+// Inline image budget. Every output image is attached as a preview block, so a
+// 4K PNG (10 MB, ~13 MB as base64) would eat a client's context in one run.
+// Previews are downscaled to fit maxSide/maxPixels and re-encoded as PNG until
+// they fit maxBytes; the /view URL always points at the full-resolution file.
+export const PREVIEW = {
+  maxSide: Number(process.env.PREVIEW_MAX_SIDE) || 1024,
+  maxPixels: Number(process.env.PREVIEW_MAX_PIXELS) || 1100000,
+  maxBytes: Number(process.env.PREVIEW_MAX_BYTES) || 1500000,
+};
 
 // --------------------------------------------------------------------------- #
 // App discovery. Native apps live in ComfyUI's user dir, and the server exposes
@@ -1416,12 +1427,36 @@ export async function downloadOutput({ prompt_id, index = 0, dest }) {
   };
 }
 
-// Pull one image/video out of a finished job, plus the full file list and any
-// STRING outputs. Only ComfyUI-side metadata (filename/subfolder/type + /view
-// URL) is reported; server filesystem paths are deliberately omitted — a client
-// that wants a local file calls download_output, which returns saved_to on the
-// MCP host.
-export async function collectOutputs(entry, { index = 0 } = {}) {
+// Inline preview for one output file: PNG stills (what ComfyUI's save nodes
+// write) are downscaled and re-encoded; anything already small is passed
+// through, because re-encoding a JPEG/WebP would only lose quality. If a PNG
+// cannot be decoded (16-bit, interlaced, …) or a file is still huge, ComfyUI's
+// own `preview` re-encode is the fallback instead of shipping the original.
+async function inlineImage(f) {
+  const url = `/view?${viewQuery(f.raw)}`;
+  const data = await getBytes(url);
+  if (/\.png$/i.test(f.filename)) {
+    const shrunk = shrinkPng(data, PREVIEW);
+    if (shrunk) return { mime: 'image/png', data: shrunk, shrunk: true };
+  }
+  if (data.length <= PREVIEW.maxBytes) {
+    const mime = /\.(jpe?g)$/i.test(f.filename) ? 'image/jpeg' : /\.webp$/i.test(f.filename) ? 'image/webp' : 'image/png';
+    return { mime, data, shrunk: false };
+  }
+  const small = await getBytes(`${url}&preview=webp;75`).catch(() => null);
+  if (small?.length && small.length < data.length) return { mime: 'image/webp', data: small, shrunk: true };
+  return { mime: 'image/png', data, shrunk: false };
+}
+
+// Pull the job's outputs out of /history, plus any STRING outputs. Only
+// ComfyUI-side metadata (filename/subfolder/type + /view URL) is reported;
+// server filesystem paths are deliberately omitted — a client that wants a
+// local file calls download_output, which returns saved_to on the MCP host.
+//
+// `previews: true` additionally returns a compressed copy of EVERY image file,
+// for callers that attach all of them inline (run_app). Otherwise only the
+// index-th image is decoded, which is what job_status' preview needs.
+export async function collectOutputs(entry, { index = 0, previews = false } = {}) {
   const texts = [];
   for (const [, nodeOut] of Object.entries(entry.outputs ?? {})) {
     for (const [key, items] of Object.entries(nodeOut)) {
@@ -1439,9 +1474,17 @@ export async function collectOutputs(entry, { index = 0 } = {}) {
     if (pick.key === 'videos' || /\.(mp4|webm|mov|mkv|gif)$/i.test(pick.filename)) {
       return { kind: 'video', ...meta, files, extra: texts };
     }
-    const data = await getBytes(`/view?${viewQuery(pick.raw)}`);
-    const mime = /\.(jpe?g)$/i.test(pick.filename) ? 'image/jpeg' : /\.webp$/i.test(pick.filename) ? 'image/webp' : 'image/png';
-    return { kind: 'image', ...meta, mime, b64: data.toString('base64'), files, extra: texts };
+    if (previews) {
+      const imgs = [];
+      for (const [n, f] of all.entries()) {
+        if (f.key !== 'images') continue;
+        const p = await inlineImage(f);
+        imgs.push({ index: n, filename: f.filename, mime: p.mime, b64: p.data.toString('base64'), bytes: p.data.length, shrunk: p.shrunk });
+      }
+      return { kind: 'image', ...meta, files, previews: imgs, extra: texts };
+    }
+    const p = await inlineImage(pick);
+    return { kind: 'image', ...meta, mime: p.mime, b64: p.data.toString('base64'), shrunk: p.shrunk, files, extra: texts };
   }
   return { kind: 'none', text: 'job finished but no image/video output was found', files, total: files.length, extra: texts };
 }

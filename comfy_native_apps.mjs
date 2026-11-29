@@ -72,9 +72,9 @@ const TOOLS = [
   },
   {
     name: 'run_app',
-    description: 'Run one app: fill its input params and generate. Waits for the job and returns the finished image ' +
-      '(or the video URL), plus a numbered list of every file the job wrote when it produced more than one ' +
-      '(several save nodes, or one save node with a batch). Pass app as its number from list_apps, its name, or its id. ' +
+    description: 'Run one app: fill its input params and generate. Waits for the job and returns a downscaled preview ' +
+      'image of every output it wrote (or the video URL), plus the full-resolution URL of each file. ' +
+      'Pass app as its number from list_apps, its name, or its id. ' +
       'Call get_app_params first, then pass the params you want to change in the "inputs" object ' +
       '(NOT at the top level — a stray field is an error, not a silently-ignored default). ' +
       'Omitted ones keep their defaults. A seed of -1 rolls a random seed. ' +
@@ -129,7 +129,7 @@ const TOOLS = [
       'Set wait_s to block until the job finishes (or the budget runs out) instead of polling. ' +
       'When the job is completed, "outputs" lists every file it wrote with a viewable "url" and a stable "index" ' +
       '(saved files first, temp previews last), and (preview=true, the default) the image at "index" is returned ' +
-      'inline so a submit-only run_app can be previewed without download_output.',
+      'inline as a downscaled preview, so a submit-only run_app can be previewed without download_output.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -259,30 +259,36 @@ async function runAppHandler({ app, wait_s, inputs, ...stray }) {
     }];
   }
 
-  const out = await collectOutputs(entry);
+  const out = await collectOutputs(entry, { previews: true });
   // A job can write several files (two save nodes, or one save node with a
-  // batch of images). run_app attaches one of them inline, so list every output
-  // here — otherwise the model would never learn about the other files.
-  const allOutputs = out.files?.length > 1
-    ? ['', `All ${out.files.length} outputs (index 0 is the one above; download_output index picks any):`,
+  // batch of images), so list every output and attach every image inline — as
+  // downscaled previews, keeping a 10 MB PNG out of the client's context.
+  const previews = out.previews ?? [];
+  const many = (out.files?.length ?? 0) > 1;
+  const listing = many
+    ? ['', `${out.files.length} outputs (attached previews are in this order):`,
         ...out.files.map((f, i) => `${i}. ${f.url}`)]
+    : [];
+  const previewNote = (previews.some((p) => p.shrunk) || out.shrunk)
+    ? ['', 'Preview images are downscaled/re-encoded; open the URLs for full resolution.']
     : [];
 
   if (out.kind === 'image') {
-    const lines = [`Generated ${out.filename} with app "${a.name}".`, `URL: ${out.url}`];
-    lines.push(`(prompt_id ${promptId})`, ...allOutputs);
+    const lines = many
+      ? [`App "${a.name}" finished (prompt_id ${promptId}).`, ...listing, ...previewNote]
+      : [`Generated ${out.filename} with app "${a.name}".`, `URL: ${out.url}`, `(prompt_id ${promptId})`, ...previewNote];
     if (out.extra?.length) lines.push('', 'Other outputs:', ...out.extra);
     return [
       { type: 'text', text: lines.join('\n') },
-      { type: 'image', data: out.b64, mimeType: out.mime },
+      ...previews.map((p) => ({ type: 'image', data: p.b64, mimeType: p.mime })),
     ];
   }
   if (out.kind === 'video') {
-    const lines = [`App "${a.name}" finished (prompt_id ${promptId}).`, `Video: ${out.url}`, ...allOutputs];
+    const lines = [`App "${a.name}" finished (prompt_id ${promptId}).`, `Video: ${out.url}`, ...listing];
     if (out.extra?.length) lines.push('', 'Other outputs:', ...out.extra);
     return [{ type: 'text', text: lines.join('\n') }];
   }
-  const lines = [`App "${a.name}" finished (prompt_id ${promptId}).`, out.text, ...allOutputs];
+  const lines = [`App "${a.name}" finished (prompt_id ${promptId}).`, out.text, ...listing];
   if (out.extra?.length) lines.push('', 'Other outputs:', ...out.extra);
   return [{ type: 'text', text: lines.join('\n') }];
 }

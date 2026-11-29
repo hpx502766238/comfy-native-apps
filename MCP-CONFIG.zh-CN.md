@@ -131,6 +131,9 @@ stdio,不支持 HTTP(sse/streamable)。如确有需要可提 issue。
 | `COMFYUI_PUBLIC_URL` | 同 `COMFYUI_URL` | 客户端可达的 ComfyUI 地址；MCP 主机能连、客户端连不上时（容器/反代/隧道）用于生成下载链接 |
 | `WORKFLOWS_ROOT` | *(不设)* | 可选本地覆盖：从该目录读 `workflows/**/*.app.json` 代替服务器 API；普通情况下不需要 |
 | `RUN_TIMEOUT_S` | `300` | 单次渲染等待上限(秒) |
+| `PREVIEW_MAX_SIDE` | `1024` | 内联预览图最长边(px) |
+| `PREVIEW_MAX_PIXELS` | `1100000` | 内联预览图总像素上限 |
+| `PREVIEW_MAX_BYTES` | `1500000` | 单张预览 PNG 字节上限 |
 | `DOWNLOAD_DIR` | `<MCP 进程 cwd>/downloads` | `download_output` 未给 `dest` 时的落盘目录 |
 
 > 旧写法 `COMFYUI_HOST` + `COMFYUI_PORT` 仍兼容，但推荐统一用 `COMFYUI_URL`。

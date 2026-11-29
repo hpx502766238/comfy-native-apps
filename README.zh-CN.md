@@ -33,7 +33,7 @@ artokun 的 comfyui-mcp 暴露了约 38 个带 action 参数的工具（外加 3
 `job_status` / `download_output` 要的是 `run_app` 返回的 **UUID prompt_id**；`queue_status` 里的 `queue_number` 只是队列序号，仅任务排队期间可当作快捷方式使用。
 `queue_status` 的 `recent` 读的是 ComfyUI 的 `/history`（ComfyUI 重启后清空），每条只给 `prompt_id`、`state`、输出文件名和完成时间；要某个历史任务的完整结果仍用 `job_status`。
 **下载**：`download_output` 会把文件真正写到本地（从 `/view` 取字节），返回 `saved_to`。`dest` 传文件路径（`E:/out/clip.mp4`，可顺便改名）、目录（`E:/out`、`E:/out/`，没有扩展名也按目录处理）或相对路径（相对 MCP 进程的 cwd）；省略则写到 `DOWNLOAD_DIR`。文件落在 **MCP 服务端所在机器**，远程 ComfyUI 也一样。
-`run_app` 只返回图片预览块和 `/view` 链接（视频只有链接），**不再返回 ComfyUI / MCP 服务端的文件路径**——需要本地文件就调 `download_output`，它返回的 `saved_to` 才是真实落盘路径。同一个任务里既有落盘文件又有临时预览图时，优先返回落盘文件（`download_output` 的顺序一致）。一个任务写了多个文件时（图里有多个保存节点，或一个保存节点一次写了多张），`run_app` 会按顺序列出**全部**产物的 `/view` 链接，内联预览的是其中 `index 0` 那张；`job_status` 的 `outputs` 带着同一套 `index`，`job_status(index)` 与 `download_output(index)` 都指这份扁平列表里的同一个文件。
+`run_app` 只返回图片预览块和 `/view` 链接（视频只有链接），**不再返回 ComfyUI / MCP 服务端的文件路径**——需要本地文件就调 `download_output`，它返回的 `saved_to` 才是真实落盘路径。同一个任务里既有落盘文件又有临时预览图时，优先返回落盘文件（`download_output` 的顺序一致）。一个任务写了多个文件时（图里有多个保存节点，或一个保存节点一次写了多张），`run_app` 会按顺序列出**全部**产物的 `/view` 链接，并把**每一张**都作为图片块内联返回——内联的是压缩预览：PNG 在本机缩放后重编码（默认最长边 1024、总像素 ≤1.1MP、单张 ≤1.5MB，可用 `PREVIEW_*` 调整），`/view` 链接始终是全分辨率原图。`job_status` 的 `outputs` 带着同一套 `index`，`job_status(index)` 与 `download_output(index)` 都指这份扁平列表里的同一个文件（`job_status` 只内联该 index 的一张，避免反复轮询时重复放大 payload）。
 **等待**：`run_app` 默认会阻塞到出结果；`wait_s: 0` 只入队并立刻返回 `prompt_id`。之后用 `job_status(prompt_id, wait_s)` 阻塞最多 N 秒，超时会返回 `timed_out: true` 和当前 `state`，再调一次即可接着等，不会靠猜客户端超时。
 有图片/视频/音频/mask 输入的应用：先调用 `upload_file`（给本地文件路径），再把返回的 **ComfyUI 侧相对路径**（如 `mybatch/wall.png`）作为该输入参数的值传给 `run_app` —— ComfyUI 是从它的 input 目录读文件的，不是从 Windows 文件系统，所以 `E:/.../wall.png` 这种绝对路径解析不到。
 
@@ -76,6 +76,9 @@ app 直接来自 ComfyUI 服务器本身，走的是 Web 前端列出/打开工�
 | `COMFYUI_PUBLIC_URL` | 等于 `COMFYUI_URL` | 客户端访问 ComfyUI 的地址；仅当 MCP 主机能连、客户端连不上时（容器 / 反代 / 隧道）才需要设置，用于生成下载链接 |
 | `WORKFLOWS_ROOT` | *(不设)* | 可选本地覆盖：从该目录读 `workflows/**/*.app.json` 代替服务器 API；普通情况不需要 |
 | `RUN_TIMEOUT_S` | `300`（等待一次渲染的秒数） | 单次渲染等待上限 |
+| `PREVIEW_MAX_SIDE` | `1024` | 内联预览图的最长边（px）；超过就缩放 |
+| `PREVIEW_MAX_PIXELS` | `1100000` | 内联预览图的总像素上限（约 1.1MP），竖图/长图也不会超 |
+| `PREVIEW_MAX_BYTES` | `1500000` | 单张预览 PNG 的字节上限；仍超标则继续缩小重编码 |
 | `DOWNLOAD_DIR` | `<MCP 进程工作目录>/downloads` | `download_output` 未给 `dest` 时的落盘目录，可设成固定文件夹 |
 
 > 旧写法 `COMFYUI_HOST` + `COMFYUI_PORT` 仍然兼容，但已被 `COMFYUI_URL` 取代。
