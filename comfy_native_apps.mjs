@@ -73,7 +73,8 @@ const TOOLS = [
   {
     name: 'run_app',
     description: 'Run one app: fill its input params and generate. Waits for the job and returns the finished image ' +
-      '(or the video URL). Pass app as its number from list_apps, its name, or its id. ' +
+      '(or the video URL), plus a numbered list of every file the job wrote when it produced more than one ' +
+      '(several save nodes, or one save node with a batch). Pass app as its number from list_apps, its name, or its id. ' +
       'Call get_app_params first, then pass the params you want to change in the "inputs" object ' +
       '(NOT at the top level — a stray field is an error, not a silently-ignored default). ' +
       'Omitted ones keep their defaults. A seed of -1 rolls a random seed. ' +
@@ -126,15 +127,16 @@ const TOOLS = [
     description: 'Report the state (running / pending / completed / error) and output files of one job. ' +
       'Pass the UUID prompt_id returned by run_app. While a job is still queued, its queue number also works. ' +
       'Set wait_s to block until the job finishes (or the budget runs out) instead of polling. ' +
-      'When the job is completed, each output carries a viewable "url", and (preview=true, the default) the ' +
-      'first image is returned inline so a submit-only run_app can be previewed without download_output.',
+      'When the job is completed, "outputs" lists every file it wrote with a viewable "url" and a stable "index" ' +
+      '(saved files first, temp previews last), and (preview=true, the default) the image at "index" is returned ' +
+      'inline so a submit-only run_app can be previewed without download_output.',
     inputSchema: {
       type: 'object',
       properties: {
         prompt_id: { type: 'string', description: 'The prompt_id returned by run_app or seen in queue_status.' },
         wait_s: { type: 'integer', minimum: 0, maximum: 3600, description: 'Block until the job finishes, up to this many seconds. Defaults to 0 (return at once).' },
         preview: { type: 'boolean', description: 'When the job is completed, return the image inline (base64) for immediate viewing. Defaults to true; set false to get only the JSON status/URLs.' },
-        index: { type: 'integer', minimum: 0, description: 'Which output to preview when the job wrote several. Defaults to 0.' },
+        index: { type: 'integer', description: 'Which output to preview when the job wrote several (index into job_status "outputs"). Defaults to 0.' },
       },
       required: ['prompt_id'],
     },
@@ -159,7 +161,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         prompt_id: { type: 'string', description: 'The prompt_id returned by run_app or job_status.' },
-        index: { type: 'integer', description: 'Which output to take when the job wrote several. Defaults to 0.', minimum: 0 },
+        index: { type: 'integer', description: 'Which output to take when the job wrote several (index into job_status "outputs"). Defaults to 0.', minimum: 0 },
         dest: { type: 'string', description: 'Local destination: a file ("E:/out/clip.mp4"), a directory ("E:/out" or "out/"), or a relative path. Omit for the default downloads folder.' },
       },
       required: ['prompt_id'],
@@ -258,10 +260,17 @@ async function runAppHandler({ app, wait_s, inputs, ...stray }) {
   }
 
   const out = await collectOutputs(entry);
+  // A job can write several files (two save nodes, or one save node with a
+  // batch of images). run_app attaches one of them inline, so list every output
+  // here — otherwise the model would never learn about the other files.
+  const allOutputs = out.files?.length > 1
+    ? ['', `All ${out.files.length} outputs (index 0 is the one above; download_output index picks any):`,
+        ...out.files.map((f, i) => `${i}. ${f.url}`)]
+    : [];
 
   if (out.kind === 'image') {
     const lines = [`Generated ${out.filename} with app "${a.name}".`, `URL: ${out.url}`];
-    lines.push(`(prompt_id ${promptId})`);
+    lines.push(`(prompt_id ${promptId})`, ...allOutputs);
     if (out.extra?.length) lines.push('', 'Other outputs:', ...out.extra);
     return [
       { type: 'text', text: lines.join('\n') },
@@ -269,11 +278,11 @@ async function runAppHandler({ app, wait_s, inputs, ...stray }) {
     ];
   }
   if (out.kind === 'video') {
-    const lines = [`App "${a.name}" finished (prompt_id ${promptId}).`, `Video: ${out.url}`];
+    const lines = [`App "${a.name}" finished (prompt_id ${promptId}).`, `Video: ${out.url}`, ...allOutputs];
     if (out.extra?.length) lines.push('', 'Other outputs:', ...out.extra);
     return [{ type: 'text', text: lines.join('\n') }];
   }
-  const lines = [`App "${a.name}" finished (prompt_id ${promptId}).`, out.text];
+  const lines = [`App "${a.name}" finished (prompt_id ${promptId}).`, out.text, ...allOutputs];
   if (out.extra?.length) lines.push('', 'Other outputs:', ...out.extra);
   return [{ type: 'text', text: lines.join('\n') }];
 }

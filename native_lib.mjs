@@ -1348,6 +1348,37 @@ function resolveDest(dest, filename) {
   return isDir ? path.join(full, filename) : full;
 }
 
+// Every file a finished job wrote, flattened into ONE stable list: saved files
+// (type "output") first, temp previews last, node/array order preserved. A job
+// can write several files — one save node with a batch (SaveImage with a batch
+// of 4 → 4 entries under the same node), or several save nodes in one graph —
+// and every consumer (inline preview, download_output, job_status.outputs)
+// indexes into THIS list, so "index" means the same thing everywhere.
+export function outputFiles(entry) {
+  const files = [];
+  for (const [nodeId, nodeOut] of Object.entries(entry?.outputs ?? {})) {
+    for (const key of ['images', 'gifs', 'videos']) {
+      for (const it of nodeOut?.[key] ?? []) {
+        if (!it || typeof it !== 'object' || !it.filename) continue;
+        files.push({
+          node: String(nodeId),
+          key,
+          filename: it.filename,
+          subfolder: it.subfolder ?? '',
+          type: it.type ?? 'output',
+          url: outputViewUrl(it),
+          raw: it,
+        });
+      }
+    }
+  }
+  // Stable: saved before temp, otherwise the order ComfyUI reported them in.
+  return files
+    .map((f, i) => ({ f, i }))
+    .sort((a, b) => Number(a.f.type === 'temp') - Number(b.f.type === 'temp') || a.i - b.i)
+    .map(({ f }) => f);
+}
+
 // Resolve one finished output by prompt_id (+ index when a job wrote several),
 // fetch its bytes over /view and write them to a local file. Writing through
 // HTTP (instead of copying the server-side path) is what makes it work for a
@@ -1364,17 +1395,14 @@ export async function downloadOutput({ prompt_id, index = 0, dest }) {
     const msg = entry.status?.messages?.find((m) => m?.[0] === 'execution_error')?.[1]?.exception_message;
     throw new Error(`job ${prompt_id} failed: ${msg ?? 'execution error'}`);
   }
-  const items = Object.values(entry.outputs ?? {})
-    .flatMap((o) => ['images', 'videos', 'gifs'].flatMap((k) => (Array.isArray(o?.[k]) ? o[k] : [])))
-    .filter((x) => x && typeof x === 'object' && x.filename)
-    .sort((a, b) => Number(a.type === 'temp') - Number(b.type === 'temp'));
+  const items = outputFiles(entry);
   if (!items.length) throw new Error(`job ${prompt_id} has no downloadable outputs (state: ${entry.status?.status_str ?? 'unknown'})`);
   const i = Math.max(0, Number(index) || 0);
   const it = items[i];
   if (!it) throw new Error(`index ${index} out of range: job ${prompt_id} has ${items.length} output(s)`);
 
   const savedTo = resolveDest(dest, it.filename);
-  const bytes = await getBytes(`/view?${viewQuery(it)}`);
+  const bytes = await getBytes(`/view?${viewQuery(it.raw)}`);
   fs.mkdirSync(path.dirname(savedTo), { recursive: true });
   fs.writeFileSync(savedTo, bytes);
 
@@ -1388,39 +1416,34 @@ export async function downloadOutput({ prompt_id, index = 0, dest }) {
   };
 }
 
-// Pull the first image/video out of a finished job, plus any STRING outputs.
-// Only ComfyUI-side metadata (filename/subfolder/type + /view URL) is reported;
-// server filesystem paths are deliberately omitted — a client that wants a local
-// file calls download_output, which returns saved_to on the MCP host.
+// Pull one image/video out of a finished job, plus the full file list and any
+// STRING outputs. Only ComfyUI-side metadata (filename/subfolder/type + /view
+// URL) is reported; server filesystem paths are deliberately omitted — a client
+// that wants a local file calls download_output, which returns saved_to on the
+// MCP host.
 export async function collectOutputs(entry, { index = 0 } = {}) {
   const texts = [];
-  for (const [nodeId, nodeOut] of Object.entries(entry.outputs ?? {})) {
+  for (const [, nodeOut] of Object.entries(entry.outputs ?? {})) {
     for (const [key, items] of Object.entries(nodeOut)) {
       if (Array.isArray(items) && items.length && typeof items[0] === 'string') texts.push(`${key}: ${items[0]}`);
     }
   }
-  // Saved files win over temp previews, so a PreviewImage inside the graph does
-  // not shadow the real result. Order is otherwise preserved (first node wins).
-  const cands = [];
-  for (const nodeOut of Object.values(entry.outputs ?? {})) {
-    for (const key of ['images', 'gifs', 'videos']) {
-      const items = nodeOut[key];
-      if (items?.length) cands.push({ key, it: items[0] });
-    }
-  }
-  cands.sort((a, b) => Number(a.it.type === 'temp') - Number(b.it.type === 'temp'));
-  const pick = cands[Math.max(0, Number(index) || 0)];
+  // `files` lists EVERY output, so a graph with two save nodes, or one save node
+  // that wrote a batch, is fully reported instead of only its first file.
+  const all = outputFiles(entry);
+  const files = all.map(({ filename, subfolder, type, url }) => ({ filename, subfolder, type, url }));
+  const i = Math.max(0, Number(index) || 0);
+  const pick = all[i];
   if (pick) {
-    const { key, it } = pick;
-    const meta = { filename: it.filename, subfolder: it.subfolder ?? '', type: it.type ?? 'output', url: outputViewUrl(it) };
-    if (key === 'videos' || /\.(mp4|webm|mov|mkv|gif)$/i.test(it.filename)) {
-      return { kind: 'video', ...meta, extra: texts };
+    const meta = { filename: pick.filename, subfolder: pick.subfolder, type: pick.type, url: pick.url, index: i, total: files.length };
+    if (pick.key === 'videos' || /\.(mp4|webm|mov|mkv|gif)$/i.test(pick.filename)) {
+      return { kind: 'video', ...meta, files, extra: texts };
     }
-    const data = await getBytes(`/view?${viewQuery(it)}`);
-    const mime = /\.(jpe?g)$/i.test(it.filename) ? 'image/jpeg' : /\.webp$/i.test(it.filename) ? 'image/webp' : 'image/png';
-    return { kind: 'image', ...meta, mime, b64: data.toString('base64'), extra: texts };
+    const data = await getBytes(`/view?${viewQuery(pick.raw)}`);
+    const mime = /\.(jpe?g)$/i.test(pick.filename) ? 'image/jpeg' : /\.webp$/i.test(pick.filename) ? 'image/webp' : 'image/png';
+    return { kind: 'image', ...meta, mime, b64: data.toString('base64'), files, extra: texts };
   }
-  return { kind: 'none', text: 'job finished but no image/video output was found', extra: texts };
+  return { kind: 'none', text: 'job finished but no image/video output was found', files, total: files.length, extra: texts };
 }
 
 // Preview a finished job WITHOUT writing anything to disk: re-read its /history
@@ -1519,9 +1542,12 @@ async function inspectJob(promptId) {
     const error = e.status.messages?.find((m) => m?.[0] === 'execution_error')?.[1]?.exception_message ?? 'execution error';
     return { prompt_id: id, state: 'error', error, entry: e };
   }
-  const outs = Object.entries(e.outputs ?? {})
-    .flatMap(([, o]) => Object.entries(o).flatMap(([k, v]) => (Array.isArray(v) ? v : [v]).filter((x) => x && typeof x === 'object' && x.filename).map((x) => ({ key: k, filename: x.filename, ...(x.subfolder ? { subfolder: x.subfolder } : {}), type: x.type ?? 'output', url: outputViewUrl(x) }))));
-  return { prompt_id: id, state: 'completed', outputs: outs, entry: e };
+  // Ordered exactly like outputFiles(), so job_status's "index", the inline
+  // preview's `index` and download_output's `index` all address the same file.
+  const outs = outputFiles(e).map(({ key, filename, subfolder, type, url }, index) => ({
+    index, key, filename, ...(subfolder ? { subfolder } : {}), type, url,
+  }));
+  return { prompt_id: id, state: 'completed', total_outputs: outs.length, outputs: outs, entry: e };
 }
 
 // Block until the job is no longer running/pending, or the budget runs out.
