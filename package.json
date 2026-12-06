@@ -39,7 +39,7 @@
     "MCP-CONFIG.zh-CN.md"
   ],
   "scripts": {
-    "test": "node drive_safe.mjs"
+    "test": "node assert_media.mjs"
   },
   "publishConfig": {
     "access": "public",

@@ -53,7 +53,7 @@ artokun 的 comfyui-mcp 暴露了约 38 个带 action 参数的工具（外加 3
 - **嵌套子图引用**（`class_type` 是另一段 `definitions.subgraphs[]` 的 UUID）会被**内联展开**：内部节点以 `n<refId>_<id>` 键发出，`-10` 壳输入 socket 解析到引用节点自己的顶层输入链接（若是普通控件 socket 则取引用节点的 `widgets_values_named`），输出槽再映射回顶层消费者。引用节点本身绝不发送（API 无法执行 UUID）。凡是给内联 socket 供数的计算型顶层节点——`ComfySwitchNode`、`ResolutionSelector`、`BranchNode`，乃至间接的"供数者之供数者"——都作为真实节点转换，绝不压成字面值（否则开关节点会被压成 `true`，污染下游的 `NumberCalculator` 缩放倍率，进而让保存链整个失效）
 - 媒体输入端口（`IMAGE` / `MASK` / `VIDEO` / `AUDIO`）传的是文件而不是字面值：路径写进子图引用节点上游的顶层加载器（`LoadImage`、`LoadVideo`、`LoadAudio` …）的文件名控件，内部消费者则连到该加载器的输出。端口没有外部加载器时合成一个 `LoadImage`；文件名永远不会被写进 `IMAGE` socket
 
-**端口的真实值存在哪。** 在 app 模式下，暴露的输入端口的*已配置*值存放在 subgraph **引用节点**上——即那个 `type` 等于 subgraph id 的顶层节点——在其 `widgets_values_named` 里，以端口*名称*为键。内部节点（如 `UNETLoader`）保存的是模板的原始默认值，可能是过期的。本服务器从引用节点读取端口值，并把它们应用到该端口所填充的**每一个**内部节点+socket 上（作为预填的覆盖值），这样应用就能用用户真正设置的值运行——包括带子目录前缀的模型路径（例如 `zimage\z_image_turbo_int8_convrot.safetensors`）。一个端口可以扇出到多个节点（比如一个"通道"字符串同时驱动两个 `BranchNode`），它们都会收到这个值；用户的 `run_app` 值同样会扇出叠加。媒体端口是例外：它的值是文件，会被路由到加载器的文件名控件，而不是内部 `IMAGE` socket。
+**端口的真实值存在哪。** 在 app 模式下，暴露的输入端口的*已配置*值存放在 subgraph **引用节点**上——即那个 `type` 等于 subgraph id 的顶层节点——在其 `widgets_values_named` 里，以端口*名称*为键。内部节点（如 `UNETLoader`）保存的是模板的原始默认值，可能是过期的。本服务器从引用节点读取端口值，并把它们应用到该端口所填充的**每一个**内部节点+socket 上（作为预填的覆盖值），这样应用就能用用户真正设置的值运行——包括带子目录前缀的模型路径（例如 `models\my_model.safetensors`）。一个端口可以扇出到多个节点（比如一个"通道"字符串同时驱动两个 `BranchNode`），它们都会收到这个值；用户的 `run_app` 值同样会扇出叠加。媒体端口是例外：它的值是文件，会被路由到加载器的文件名控件，而不是内部 `IMAGE` socket。
 
 因为转换发生在这里，同一个 `run_app` 无论 ComfyUI 是无头模式（`--front-end-version 0`，无 UI）还是跑着 Web 前端都能用——只碰核心 API。
 
@@ -99,7 +99,8 @@ app 直接来自 ComfyUI 服务器本身，走的是 Web 前端列出/打开工�
 
 - `comfy_native_apps.mjs` — MCP stdio 服务器（9 个工具，换行分隔的 JSON-RPC 2.0）
 - `native_lib.mjs` — 工作流发现、应用加载、UI→API 转换、HTTP、队列
-- `drive_safe.mjs` — 非破坏性端到端测试（list_apps + get_app_params + run_app + job_status）
+- `drive_safe.mjs` — 非破坏性端到端测试（list_apps + get_app_params + run_app + job_status）；设置 `TEST_APP` 为已安装的 app 名称后运行
+- `assert_media.mjs` — 离线断言（无需 ComfyUI）：`node assert_media.mjs`
 
 ## 关于模型的说明
 

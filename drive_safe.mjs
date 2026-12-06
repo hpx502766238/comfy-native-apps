@@ -1,9 +1,16 @@
 // drive_safe.mjs — NON-destructive end-to-end test: list_apps + run_app + job_status.
 // No /interrupt, no /queue clear (those are left for the user / a deliberate run).
+// Set TEST_APP to an installed app name to run it.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+const APP = process.env.TEST_APP;
+if (!APP) {
+  console.log('Set TEST_APP to an installed app name to run the live end-to-end test.');
+  process.exit(0);
+}
 
 const srv = spawn(process.execPath, ['comfy_native_apps.mjs'], { cwd: process.cwd() });
 // Swallow pipe EPIPE after srv.kill() so the test exits on its own logic, not a crash.
@@ -35,12 +42,13 @@ const apps = catalog.apps;
 console.log('### list_apps:', apps.length, 'apps ->',
   apps.map((a) => a.number + ':' + (a.name ?? 'unreadable')).join(' | '));
 
-const sc = await call('tools/call', { name: 'get_app_params', arguments: { app: 'Text to Image (Z-Image-Turbo)' } });
+const sc = await call('tools/call', { name: 'get_app_params', arguments: { app: APP } });
 const schema = JSON.parse(text(sc));
 console.log('\n### get_app_params:', schema.name, '->',
   schema.inputs.length, 'params:', schema.inputs.map((i) => i.name + ':' + i.type).join(', '));
 
-const ra = await call('tools/call', { name: 'run_app', arguments: { app: 'Text to Image (Z-Image-Turbo)', inputs: { width: 512, height: 512, seed: -1 } } });
+const seed = schema.inputs.find((i) => /^seed$/i.test(i.name));
+const ra = await call('tools/call', { name: 'run_app', arguments: { app: APP, inputs: seed ? { seed: -1 } : {} } });
 const content = ra.result?.content ?? [];
 const txt = content.filter((c) => c.type === 'text').map((c) => c.text).join('\n');
 const img = content.find((c) => c.type === 'image');
@@ -54,7 +62,7 @@ if (img) {
 }
 
 // A param placed at the top level (not in "inputs") must error, not run with defaults.
-const bad = await call('tools/call', { name: 'run_app', arguments: { app: 'Text to Image (Z-Image-Turbo)', width: 512 } });
+const bad = await call('tools/call', { name: 'run_app', arguments: { app: APP, width: 512 } });
 const badOk = bad.result?.isError === true && /takes "app", "inputs", "wait_s" only/.test(text(bad));
 console.log('\n### stray top-level field -> isError:', bad.result?.isError, '(expected true)');
 

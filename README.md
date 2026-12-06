@@ -86,7 +86,7 @@ nodes (e.g. a `UNETLoader`) keep the template's original defaults, which can be 
 This server reads the port values from the reference node and applies them to every internal
 node+socket the port feeds (as pre-populated overrides), so the app runs with the values
 the user actually set — including model paths with their subfolder prefix (e.g.
-`zimage\z_image_turbo_int8_convrot.safetensors`). A port can fan out to several nodes (one
+`models\my_model.safetensors`). A port can fan out to several nodes (one
 "channel" string driving two `BranchNode`s, say); all of them receive the value, and user
 `run_app` values layer on top the same way. Media ports are the exception: their value is a
 file, so it is routed to the loader's filename widget instead of the internal `IMAGE` socket.
@@ -142,7 +142,7 @@ Wired into this workspace's `.mcp.json` as the server `comfy-native-apps`.
 
 - `comfy_native_apps.mjs` — the MCP stdio server (9 tools, newline-delimited JSON-RPC 2.0)
 - `native_lib.mjs` — workflows discovery, app loading, UI→API conversion, HTTP, queue
-- `drive_safe.mjs` — non-destructive end-to-end test (list_apps + get_app_params + run_app + job_status)
+- `drive_safe.mjs` — non-destructive end-to-end test (list_apps + get_app_params + run_app + job_status); set `TEST_APP` to an installed app name.
 - `assert_media.mjs` — offline assertions for the media-port conversion (no ComfyUI needed): `node assert_media.mjs`
 
 ## Note on models
