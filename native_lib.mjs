@@ -591,6 +591,21 @@ export function expandFilenameTokens(value) {
 // unwraps `{"__value__": [...]}` back to the list, which is the only accepted shape.
 const asWidgetValue = (v) => (Array.isArray(v) ? { __value__: v } : v);
 
+// Socketless widgets are drawn by the frontend but never saved (the widget
+// serializes false), yet the backend still lists them as required inputs. Send
+// the widget's constructor default when the workflow has no saved value.
+const SOCKETLESS_WIDGET_DEFAULTS = new Map([['IMAGECOMPARE', ['', '']]]);
+const socketlessDefault = (s) => SOCKETLESS_WIDGET_DEFAULTS.get(String(s.type ?? '').toUpperCase());
+const widgetOrNull = (s, named) => {
+  if (s.name in named) return asWidgetValue(named[s.name]);
+  const d = socketlessDefault(s);
+  return d === undefined ? null : asWidgetValue(d);
+};
+// Switch node inputs are lazy: only the selected side is ever evaluated. The
+// unselected side often holds a placeholder loader (an unset "0.jpg"), which
+// prompt validation would otherwise descend into and reject.
+const SWITCH_NODE_TYPES = new Set(['ComfySwitchNode', 'ComfySoftSwitchNode']);
+
 export function graphToPrompt(app, overrides) {
   const { nodesById, linksById, shellIn } = app;
   // Port values (from the subgraph ref node) are the baseline; user overrides win.
@@ -858,15 +873,15 @@ export function graphToPrompt(app, overrides) {
           const refSock = n.inputs?.[l.origin_slot];
           const src = refSock?.link != null ? resolveTopSource(topLinksById.get(refSock.link)) : undefined;
           if (src !== undefined) {
-            inputs[s.name] = src ?? (s.name in named ? asWidgetValue(named[s.name]) : null);
+            inputs[s.name] = src ?? widgetOrNull(s, named);
           } else {
             const portName = refSock?.name ?? s.name;
-            inputs[s.name] = portName in refWidgets ? asWidgetValue(refWidgets[portName]) : (s.name in named ? asWidgetValue(named[s.name]) : null);
+            inputs[s.name] = portName in refWidgets ? asWidgetValue(refWidgets[portName]) : widgetOrNull(s, named);
           }
         } else if (l && byId.has(l.origin_id) && !isFrontendOnly(byId.get(l.origin_id))) {
           inputs[s.name] = [prefix + l.origin_id, l.origin_slot];
         } else {
-          inputs[s.name] = s.name in named ? asWidgetValue(named[s.name]) : null;
+          inputs[s.name] = widgetOrNull(s, named);
         }
       }
       for (const [k, v] of Object.entries(named)) if (!(k in inputs)) inputs[k] = asWidgetValue(v);
@@ -949,16 +964,16 @@ export function graphToPrompt(app, overrides) {
           const refSock = refNode?.inputs?.[l.origin_slot];
           const src = refSock?.link != null ? resolveTopSource(topLinksById.get(refSock.link)) : undefined;
           if (src !== undefined) {
-            inputs[s.name] = src ?? (s.name in named ? asWidgetValue(named[s.name]) : null);
+            inputs[s.name] = src ?? widgetOrNull(s, named);
           } else {
             const portName = refSock?.name ?? s.name;
-            inputs[s.name] = portName in (app.portValues ?? {}) ? asWidgetValue(app.portValues[portName]) : (s.name in named ? asWidgetValue(named[s.name]) : null);
+            inputs[s.name] = portName in (app.portValues ?? {}) ? asWidgetValue(app.portValues[portName]) : widgetOrNull(s, named);
           }
         } else {
-          inputs[s.name] = s.name in named ? asWidgetValue(named[s.name]) : null;
+          inputs[s.name] = widgetOrNull(s, named);
         }
       } else {
-        inputs[s.name] = s.name in named ? asWidgetValue(named[s.name]) : null;
+        inputs[s.name] = widgetOrNull(s, named);
       }
     }
     for (const [k, v] of Object.entries(named)) if (!(k in inputs)) inputs[k] = asWidgetValue(v);
@@ -978,8 +993,12 @@ export function graphToPrompt(app, overrides) {
       if (s.link != null) {
         const v = resolveTopSource(topLinksById.get(s.link), id);
         if (v !== null && v !== undefined) inputs[s.name] = v;
-      } else if (s.widget && s.name in named) {
-        inputs[s.name] = asWidgetValue(named[s.name]);
+      } else if (s.widget) {
+        if (s.name in named) inputs[s.name] = asWidgetValue(named[s.name]);
+        else {
+          const d = socketlessDefault(s);
+          if (d !== undefined) inputs[s.name] = asWidgetValue(d);
+        }
       }
     }
     // Widgets that belong to the API contract even though the UI lists them as
@@ -1019,6 +1038,17 @@ export function graphToPrompt(app, overrides) {
         inputs: { images: [producer, out.producerSlot], filename_prefix: 'comfy_native_mcp', fps: 8 },
       };
     }
+  }
+  // Drop the unselected side of a switch. Its inputs are lazy, so that branch is
+  // never evaluated when the selected side is connected; keeping the link only
+  // makes validation chase a placeholder. Leave both when the selected side is
+  // missing (Soft Switch falls back to the other input in that case).
+  for (const node of Object.values(prompt)) {
+    if (!SWITCH_NODE_TYPES.has(String(node.class_type))) continue;
+    const sw = node.inputs?.switch;
+    if (typeof sw !== 'boolean') continue;
+    const selected = sw ? 'on_true' : 'on_false';
+    if (selected in node.inputs) delete node.inputs[sw ? 'on_false' : 'on_true'];
   }
   // Expand %date:…% style filename tokens once for the whole prompt (frontend job).
   for (const node of Object.values(prompt)) {

@@ -25,7 +25,7 @@ function syntheticApp() {
           { name: 'prompt', type: 'STRING', link: null, widget: { name: 'prompt' }, label: 'Prompt Text' },
           { name: 'seed', type: 'INT', link: null, widget: { name: 'seed' } },
         ],
-        outputs: [{ name: 'IMAGE', type: 'IMAGE', links: [202] }],
+        outputs: [{ name: 'IMAGE', type: 'IMAGE', links: [203, 204] }],
         widgets_values: ['', 0],
         widgets_values_named: { prompt: '', seed: 0 },
       },
@@ -38,15 +38,46 @@ function syntheticApp() {
       },
       {
         id: 3, type: 'SaveImage', pos: [0, 0], size: [100, 100], flags: {}, order: 2, mode: 0,
-        inputs: [{ name: 'images', type: 'IMAGE', link: 202 }],
+        inputs: [{ name: 'images', type: 'IMAGE', link: 205 }],
         outputs: [],
         widgets_values: ['synthetic'],
         widgets_values_named: { filename_prefix: 'synthetic' },
       },
+      {
+        id: 4, type: 'ImageCompare', pos: [0, 0], size: [100, 100], flags: {}, order: 3, mode: 0,
+        inputs: [
+          { name: 'image_a', type: 'IMAGE', link: 203 },
+          { name: 'image_b', type: 'IMAGE', link: null },
+          { name: 'compare_view', type: 'IMAGECOMPARE', widget: { name: 'compare_view' }, link: null },
+        ],
+        outputs: [],
+        widgets_values: [],
+      },
+      {
+        id: 5, type: 'ComfySwitchNode', pos: [0, 0], size: [100, 100], flags: {}, order: 4, mode: 0,
+        inputs: [
+          { name: 'on_false', type: 'IMAGE', link: 204 },
+          { name: 'on_true', type: 'IMAGE', link: 206 },
+          { name: 'switch', type: 'BOOLEAN', widget: { name: 'switch' }, link: null },
+        ],
+        outputs: [{ name: 'output', type: 'IMAGE', links: [205] }],
+        widgets_values: [false],
+        widgets_values_named: { switch: false },
+      },
+      {
+        id: 6, type: 'LoadImage', pos: [0, 0], size: [100, 100], flags: {}, order: 5, mode: 0,
+        inputs: [{ name: 'image', type: 'IMAGE', widget: { name: 'image' } }],
+        outputs: [{ name: 'IMAGE', type: 'IMAGE', links: [206] }],
+        widgets_values: ['0.jpg'],
+        widgets_values_named: { image: '0.jpg' },
+      },
     ],
     links: [
       [201, 2, 0, 1, 0, 'IMAGE'],
-      [202, 1, 0, 3, 0, 'IMAGE'],
+      [203, 1, 0, 4, 0, 'IMAGE'],
+      [204, 1, 0, 5, 0, 'IMAGE'],
+      [205, 5, 0, 3, 0, 'IMAGE'],
+      [206, 6, 0, 5, 1, 'IMAGE'],
     ],
     definitions: {
       subgraphs: [{
@@ -145,6 +176,17 @@ const check = (label, ok, got) => {
   // Frontend-only node must never reach the API prompt.
   check('frontend-only Note is not emitted', !('150' in media) && !Object.values(media).some((n) => n.class_type === 'Note'), Object.keys(media));
 
+  // Socketless widget: the frontend never persists compare_view, but the backend
+  // requires it. The converter must send the widget's default.
+  check('socketless ImageCompare widget gets its default',
+    JSON.stringify(media.t4?.inputs?.compare_view) === '{"__value__":["",""]}', media.t4);
+
+  // Lazy switch: the unselected branch must not be linked, or validation chases
+  // the placeholder loader's nonexistent file.
+  check('unselected switch branch is dropped',
+    media.t5?.inputs?.switch === false && !('on_true' in media.t5.inputs) && Array.isArray(media.t5.inputs.on_false),
+    media.t5);
+
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
@@ -166,6 +208,16 @@ const check = (label, ok, got) => {
     for (const [id, n] of Object.entries(prompt)) {
       if (FE.test(String(n.class_type))) problems.push(`${a.number}#${id}: frontend-only ${n.class_type}`);
       if (!n.class_type || typeof n.inputs !== 'object') problems.push(`${a.number}#${id}: malformed node`);
+      if (n.class_type === 'ImageCompare' && !('compare_view' in n.inputs)) {
+        problems.push(`${a.number}#${id}: ImageCompare missing compare_view`);
+      }
+      if (/^(ComfySwitchNode|ComfySoftSwitchNode)$/.test(String(n.class_type)) && typeof n.inputs.switch === 'boolean') {
+        const selected = n.inputs.switch ? 'on_true' : 'on_false';
+        const unselected = n.inputs.switch ? 'on_false' : 'on_true';
+        if (selected in n.inputs && unselected in n.inputs) {
+          problems.push(`${a.number}#${id}: unselected switch branch still linked`);
+        }
+      }
     }
 
     for (const p of app.inputs) {
